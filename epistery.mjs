@@ -160,6 +160,9 @@ function showHelp() {
     "  epistery mcp [-w domain] <url>            Stdio MCP bridge with bot-auth",
   );
   console.log(
+    "  epistery wiki <list|read|write> <url> …   Read/write a wiki or library session",
+  );
+  console.log(
     "  epistery curl [options] <url>             Make authenticated HTTP request",
   );
   console.log(
@@ -858,6 +861,68 @@ async function performMcp(args) {
   }
 }
 
+/**
+ * Wiki / library convenience over the member bridge (member.mjs). A wiki or library
+ * session is an encrypted group: this rivet seals on write and opens on read with its
+ * own key — nothing of the kind is installed here and the host sees only ciphertext.
+ * It is the same door any client meets; the CLI just gives this client its step.
+ *
+ * Usage:
+ *   epistery wiki list  [-w domain] <session-url>
+ *   epistery wiki read  [-w domain] <session-url> <DocId>
+ *   epistery wiki write [-w domain] <session-url> <DocId> <title> <file>   (<file> "-" = stdin)
+ *
+ * <session-url> is a console session, e.g.
+ *   https://epistery.com/p/wiki/<owner>/<id>
+ */
+async function performWiki(args) {
+  let domain = null;
+  const pos = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '-w' || a === '--wallet') domain = args[++i];
+    else pos.push(a);
+  }
+  const [sub, url, ...rest] = pos;
+  const usage = 'Usage: epistery wiki <list|read|write> [-w domain] <session-url> [args]';
+  if (!sub || !url) { console.error(usage); process.exit(1); }
+
+  const fs = await import('node:fs');
+  const { connect } = await import('./member.mjs');
+  const wallet = await CliWallet.load(domain);
+  const { handle } = await connect({ url, wallet });
+
+  const rpc = (name, toolArgs) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: toolArgs } });
+  let req;
+  if (sub === 'list') {
+    req = rpc('list_docs', {});
+  } else if (sub === 'read') {
+    const [id] = rest;
+    if (!id) { console.error('Usage: epistery wiki read [-w domain] <session-url> <DocId>'); process.exit(1); }
+    req = rpc('read_doc', { id });
+  } else if (sub === 'write') {
+    const [id, title, file] = rest;
+    if (!id || !title || !file) {
+      console.error('Usage: epistery wiki write [-w domain] <session-url> <DocId> <title> <file>   (<file> "-" = stdin)');
+      process.exit(1);
+    }
+    const body = file === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(file, 'utf8');
+    req = rpc('write_doc', { id, title, body });
+  } else {
+    console.error(`Unknown wiki subcommand '${sub}'. ${usage}`);
+    process.exit(1);
+  }
+
+  const res = await handle(req);
+  if (res?.error) { console.error(`Error: ${res.error.message || JSON.stringify(res.error)}`); process.exit(1); }
+  const content = res?.result?.content;
+  const text = Array.isArray(content)
+    ? content.map((c) => c.text ?? '').join('\n')
+    : (res?.result != null ? JSON.stringify(res.result, null, 2) : JSON.stringify(res, null, 2));
+  console.log(text);
+  process.exit(0);
+}
+
 async function main() {
   const command = process.argv[2];
   const rawArgs = process.argv.slice(3);
@@ -922,6 +987,10 @@ async function main() {
           process.exit(1);
         }
         await performMcp(rawArgs);
+        break;
+
+      case "wiki":
+        await performWiki(rawArgs);
         break;
 
       case "curl":

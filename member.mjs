@@ -75,8 +75,11 @@ function treeStoreFor(domain, session) {
   };
 }
 
-/** Serve one session over stdio (newline-delimited JSON-RPC) as `wallet`. */
-export async function serve({ url, wallet, input = process.stdin, output = process.stdout, log = (m) => process.stderr.write(m + '\n') }) {
+/** Build the member bridge for one session as `wallet`: returns `{ handle }`, which
+ *  takes one JSON-RPC message and returns its response (sealing on write, opening on
+ *  read, with this device's own key). `serve` wraps it in the stdio loop; one-shot
+ *  callers (e.g. the `wiki` command) use `handle` directly. */
+export async function connect({ url, wallet, log = (m) => process.stderr.write(m + '\n') }) {
   const ref = parseSessionUrl(url);
   if (!ref) throw new Error(`not a session URL: ${url} (expected <origin>/p/<kind>/<owner>/<id>)`);
   const session = { owner: ref.owner, id: ref.id, kind: ref.kind };
@@ -203,6 +206,12 @@ export async function serve({ url, wallet, input = process.stdin, output = proce
   }
 
   log(`[epistery-mcp] ${wallet.address} as a member of ${ref.kind} ${ref.id} at ${ref.origin} (own key; the host sees ciphertext)`);
+  return { ref, handle, loadKeys, call };
+}
+
+/** Serve one session over stdio (newline-delimited JSON-RPC) as `wallet`. */
+export async function serve({ url, wallet, input = process.stdin, output = process.stdout, log = (m) => process.stderr.write(m + '\n') }) {
+  const { handle } = await connect({ url, wallet, log });
   const write = (obj) => output.write(JSON.stringify(obj) + '\n');
   const rl = readline.createInterface({ input, crlfDelay: Infinity });
   for await (const line of rl) {
