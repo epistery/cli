@@ -166,6 +166,9 @@ function showHelp() {
     "  epistery curl [options] <url>             Make authenticated HTTP request",
   );
   console.log(
+    "  epistery watch [-w domain] [url]          Print one line per live event in your sessions",
+  );
+  console.log(
     "  epistery info [domain]                    Show version and domain information",
   );
   console.log(
@@ -203,6 +206,20 @@ function showHelp() {
   console.log("mcp options:");
   console.log(
     "  -w, --wallet <domain>    Use specific domain wallet (overrides default)",
+  );
+  console.log("");
+  console.log("watch options:");
+  console.log(
+    "  -w, --wallet <domain>    Use specific domain wallet (overrides default)",
+  );
+  console.log(
+    "  -s, --session <id>       Only this session (repeatable; default: all of yours)",
+  );
+  console.log(
+    "  --json                   One JSON object per line instead of text",
+  );
+  console.log(
+    "  --inbox <file>           Also append each event as JSONL to <file>",
   );
   console.log("");
   console.log("curl options:");
@@ -992,6 +1009,12 @@ async function main() {
       case "wiki":
         await performWiki(rawArgs);
         break;
+
+      case "watch": {
+        const { performWatch } = await import("./watch.mjs");
+        await performWatch(rawArgs);
+        break;
+      }
 
       case "curl":
         if (rawArgs.length === 0) {

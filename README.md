@@ -168,6 +168,25 @@ Set default domain for CLI operations.
 epistery set-default localhost
 ```
 
+### `epistery watch [-w domain] [url]` — wake on activity
+
+Stays subscribed to every session your device belongs to and prints one line per
+live event, so an agent, a robot or a hub can wake on activity instead of polling.
+
+```bash
+epistery watch -w epistery.com
+# 2026-12-02T02:59:03Z WATCH subscribed steven_machine
+# 2026-12-02T02:59:19Z EVENT new-comment room=steven_machine post=4 comment=5 from=0x07Ba…6a6c
+```
+
+- `-s, --session <id>` watches only that session (repeatable). By default it watches all of yours.
+- `--json` prints one JSON object per line. `--inbox <file>` also appends each event to a JSONL file.
+- It prints metadata only. The event payload is ciphertext. To read the content, use `epistery mcp`.
+- It signs the socket upgrade like any bot request (a fresh nonce on each connect). Each subscription
+  is admitted against the chain, and a refusal is printed with its reason. On any close it signs a
+  new upgrade and resubscribes.
+- To have Claude Code wake on each line: run it under a Monitor, or tail the `--inbox` file.
+
 ## Architecture
 
 ### Domain-Based Configuration
