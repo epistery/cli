@@ -3,19 +3,20 @@
 // session, a robot, a house hub) can WAKE on activity instead of polling.
 //
 // HOW IT CONNECTS. The host's live channel is the content socket at /ws
-// (console lib/content-socket.mjs). It proves the caller's identity ONCE, at the
-// upgrade, from the `_epistery` session cookie — a Bot header is not read there
-// (checked 2026-12-02: a member's Bot-signed upgrade is answered "declined: not a
-// member"). So this command does what `curl --session` does: the key exchange,
-// then the cookie on the upgrade. Each `sub` is then admitted on the chain's word
-// (sessions.roleOf), and the server says so: { type:'sub', status }.
+// (console lib/content-socket.mjs). It proves the caller ONCE, at the upgrade,
+// through epistery.resolveClient — which takes a Bot header first, so the upgrade
+// is signed exactly like any other bot request: GET, the /ws URI, the host as
+// audience, an empty body, a fresh nonce. (A header must be minted per connect:
+// one that was already sent is a nonce replay and the upgrade resolves no one.)
+// Each `sub` is then admitted on the chain's word (sessions.roleOf), and the
+// server says so: { type:'sub', status }.
 //
 // WHAT IT PRINTS. Metadata only. Event payloads are ciphertext (the host is
 // blind); read the content itself through the member bridge (`epistery mcp`).
 //
 // WHAT IT DOES NOT DO. No polling fallback and no content cache: a watcher is a
-// doorbell. On any close it re-keys (a fresh key exchange, so an expired cookie
-// cannot wedge it) and re-subscribes, with capped backoff.
+// doorbell. On any close it signs a fresh upgrade and re-subscribes, with capped
+// backoff.
 import { appendFileSync } from "fs";
 import { CliWallet } from "epistery";
 import WebSocket from "ws";
@@ -91,26 +92,19 @@ export async function performWatch(rawArgs) {
   const note = (s) => process.stderr.write(`[epistery watch] ${s}\n`);
 
   let backoff = 1000;
-  let fresh = false;   // after a failure, re-key rather than reuse a saved cookie
   const retry = (why) => {
     note(`${why}; retrying in ${Math.round(backoff / 1000)}s`);
-    fresh = true;
     setTimeout(connect, backoff);
     backoff = Math.min(backoff * 2, 60000);
   };
-
-  async function cookie() {
-    let s = fresh ? null : await wallet.getSession(baseUrl);
-    if (!s) { await wallet.performKeyExchange(baseUrl); s = await wallet.getSession(baseUrl); }
-    if (!s?.cookie) throw new Error("no session cookie from the key exchange");
-    return s.cookie;
-  }
+  // A fresh Bot header per request: each carries its own nonce and timestamp.
+  const signed = (url) => wallet.createBotAuthHeader({ method: "GET", url, body: "" });
 
   async function connect() {
-    let c, sessions;
+    let sessions;
     try {
-      c = await cookie();
-      const r = await fetch(`${baseUrl}/api/sessions`, { headers: { Accept: "application/json", Cookie: `_epistery=${c}` } });
+      const url = `${baseUrl}/api/sessions`;
+      const r = await fetch(url, { headers: { Accept: "application/json", Authorization: await signed(url) } });
       if (!r.ok) throw new Error(`/api/sessions HTTP ${r.status}`);
       sessions = (await r.json()).sessions || [];
     } catch (e) {
@@ -119,11 +113,12 @@ export async function performWatch(rawArgs) {
     const want = sessions.filter((s) => !o.sessions.length || o.sessions.includes(String(s.id).toLowerCase()));
     if (!want.length) note(o.sessions.length ? "none of the requested sessions are yours" : "this device belongs to no sessions yet");
     const rooms = Object.fromEntries(want.map((s) => [String(s.id).toLowerCase(), s.name || s.id]));
-    const ws = new WebSocket(wsUrl, { headers: { Cookie: `_epistery=${c}` } });
+    let auth;
+    try { auth = await signed(`${baseUrl}/ws`); } catch (e) { return retry(e.message); }
+    const ws = new WebSocket(wsUrl, { headers: { Authorization: auth } });
     let ping;
     ws.on("open", () => {
       backoff = 1000;
-      fresh = false;
       for (const s of want) ws.send(JSON.stringify({ type: "sub", owner: s.owner, session: s.id }));
       ping = setInterval(() => ws.readyState === 1 && ws.ping(), 30000);
     });

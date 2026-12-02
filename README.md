@@ -182,9 +182,9 @@ epistery watch -w epistery.com
 - `-s, --session <id>` watches only that session (repeatable). By default it watches all of yours.
 - `--json` prints one JSON object per line. `--inbox <file>` also appends each event to a JSONL file.
 - It prints metadata only. The event payload is ciphertext. To read the content, use `epistery mcp`.
-- It connects with the session cookie (the same key exchange as `curl --session`), because the host's
-  live socket proves identity at the upgrade from that cookie. Each subscription is admitted against
-  the chain, and a refusal is printed with its reason. On any close it re-keys and resubscribes.
+- It signs the socket upgrade like any bot request (a fresh nonce on each connect). Each subscription
+  is admitted against the chain, and a refusal is printed with its reason. On any close it signs a
+  new upgrade and resubscribes.
 - To have Claude Code wake on each line: run it under a Monitor, or tail the `--inbox` file.
 
 ## Architecture
