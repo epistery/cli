@@ -10,6 +10,7 @@
  *   epistery permissions [--fix]         Audit/repair ~/.epistery file modes
  *   epistery set-default-chain <chain>   Set chain used for new wallets
  *   epistery curl [options] <url>        Make authenticated HTTP request
+ *   epistery storage <op> <url> ...      Signed storage read/write (list|get|put|delete)
  *   epistery mcp [options] <url>         Stdio MCP bridge with bot-auth
  *   epistery info [domain]               Show version and domain information
  *   epistery set-default <domain>        Set default domain for CLI
@@ -164,6 +165,9 @@ function showHelp() {
   );
   console.log(
     "  epistery curl [options] <url>             Make authenticated HTTP request",
+  );
+  console.log(
+    "  epistery storage <op> <url> [name] […]    Signed storage read/write (list|get|put|delete)",
   );
   console.log(
     "  epistery info [domain]                    Show version and domain information",
@@ -923,6 +927,75 @@ async function performWiki(args) {
   process.exit(0);
 }
 
+/**
+ * Raw storage over the member relay (member.mjs) — the signed read/write a page
+ * does, for a device that holds a member's key. list/get are plain reads;
+ * put/delete are writes this rivet signs with the body-hash-bound storage
+ * credential (`epistery curl` signs only a request-bound Bot header, which the
+ * relay rejects for a storage write as a "malformed folder-authorization
+ * credential"). The host sees ciphertext; sealing is the caller's, not this
+ * verb's — it moves records as they are, so it is kind-agnostic.
+ *
+ * Usage:
+ *   epistery storage list   [-w domain] <session-url> [subprefix]
+ *   epistery storage get    [-w domain] <session-url> <name>
+ *   epistery storage put    [-w domain] <session-url> <name> <file>   (<file> "-" = stdin; JSON)
+ *   epistery storage delete [-w domain] <session-url> <name>
+ *
+ * <session-url> is a console session, e.g. https://epistery.com/p/wiki/<owner>/<id>.
+ * <name> is RELATIVE to the session; the record lives at <owner>/<id>/<name>. A
+ * `get` of a record that is not there prints `null` (the relay's 404 is a "none",
+ * not an error).
+ */
+async function performStorage(args) {
+  let domain = null;
+  const pos = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '-w' || a === '--wallet') domain = args[++i];
+    else pos.push(a);
+  }
+  const [sub, url, ...rest] = pos;
+  const usage = 'Usage: epistery storage <list|get|put|delete> [-w domain] <session-url> [name] [file]';
+  if (!sub || !url) { console.error(usage); process.exit(1); }
+
+  const fs = await import('node:fs');
+  const { memberRelay, parseSessionUrl } = await import('./member.mjs');
+  const ref = parseSessionUrl(url);
+  if (!ref) { console.error(`not a session URL: ${url} (expected <origin>/p/<kind>/<owner>/<id>)`); process.exit(1); }
+  const wallet = await CliWallet.load(domain);
+  const relay = memberRelay({ origin: ref.origin, wallet });
+  const base = `${ref.id}/`;
+
+  if (sub === 'list') {
+    const [subprefix = ''] = rest;
+    const items = await relay.storageList(ref.owner, base + subprefix);
+    console.log(JSON.stringify(items, null, 2));
+  } else if (sub === 'get') {
+    const [name] = rest;
+    if (!name) { console.error('Usage: epistery storage get [-w domain] <session-url> <name>'); process.exit(1); }
+    const v = await relay.storageGet(ref.owner, base + name);
+    console.log(JSON.stringify(v, null, 2));
+  } else if (sub === 'put') {
+    const [name, file] = rest;
+    if (!name || !file) { console.error('Usage: epistery storage put [-w domain] <session-url> <name> <file>   (<file> "-" = stdin; JSON)'); process.exit(1); }
+    const raw = file === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(file, 'utf8');
+    let value;
+    try { value = JSON.parse(raw); } catch (e) { console.error(`put body must be JSON: ${e.message}`); process.exit(1); }
+    const res = await relay.storagePut(ref.owner, base + name, value);
+    console.log(JSON.stringify(res, null, 2));
+  } else if (sub === 'delete') {
+    const [name] = rest;
+    if (!name) { console.error('Usage: epistery storage delete [-w domain] <session-url> <name>'); process.exit(1); }
+    const res = await relay.storageDelete(ref.owner, base + name);
+    console.log(JSON.stringify(res, null, 2));
+  } else {
+    console.error(`Unknown storage subcommand '${sub}'. ${usage}`);
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
 async function main() {
   const command = process.argv[2];
   const rawArgs = process.argv.slice(3);
@@ -991,6 +1064,15 @@ async function main() {
 
       case "wiki":
         await performWiki(rawArgs);
+        break;
+
+      case "storage":
+        if (rawArgs.length === 0) {
+          console.error("Error: subcommand and URL required");
+          console.error("Usage: epistery storage <list|get|put|delete> [-w domain] <session-url> [name] [file]");
+          process.exit(1);
+        }
+        await performStorage(rawArgs);
         break;
 
       case "curl":

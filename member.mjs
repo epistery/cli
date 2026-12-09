@@ -50,6 +50,18 @@ export function parseSessionUrl(url) {
   return m ? { origin: u.origin, kind: m[1], owner: m[2], id: m[3] } : null;
 }
 
+/** The signed relay client this device reaches a relay with, as `wallet`. The one
+ *  place that builds it: `connect` (the member bridge) and the `storage` verb both
+ *  take their reads/writes through it, so the rivet signs the body-hash-bound
+ *  credential exactly once, in one shape. */
+export function memberRelay({ origin, wallet }) {
+  return relayClient({
+    baseUrl: origin,
+    checksum: (a) => ethers.utils.getAddress(a),
+    signer: { address: wallet.address, sign: (m) => wallet.signMessage(m), identity: wallet.address },
+  });
+}
+
 // The chain this device reads for itself to judge the Welcome that seats it: the
 // owned attestation nodes the host names in its server identity — the same
 // endpoints a browser at that origin reads, asserted k-of-n at its quorum. Never
@@ -86,11 +98,7 @@ export async function connect({ url, wallet, log = (m) => process.stderr.write(m
   const mcpUrl = `${ref.origin}/p/${ref.kind}/${ref.owner}/${ref.id}/mcp`;
 
   // The relay is same-origin with the host; this rivet signs its own writes.
-  const relay = relayClient({
-    baseUrl: ref.origin,
-    checksum: (a) => ethers.utils.getAddress(a),
-    signer: { address: wallet.address, sign: (m) => wallet.signMessage(m), identity: wallet.address },
-  });
+  const relay = memberRelay({ origin: ref.origin, wallet });
   const chain = await chainFor(ref.origin);
   const group = new DsGroup({
     relayUrl: ref.origin, contract: ref.owner, session: ref.id,
