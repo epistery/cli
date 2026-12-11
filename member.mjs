@@ -35,6 +35,7 @@ import { deriveFields } from '@epistery/client-lib/derive';
 import * as cipher from '@epistery/client-lib/cipher';
 import { relayClient } from '@epistery/client-lib/relay';
 import { keyRequest } from '@epistery/client-lib/session-keys';
+import { navIndex } from '@epistery/client-lib/search';
 
 // The tree crypto reads globalThis.ethers so it stays browser-servable; a Node
 // process sets it once.
@@ -213,8 +214,25 @@ export async function connect({ url, wallet, log = (m) => process.stderr.write(m
     return { ...res, result: { ...rest, content: [{ type: 'text', text: typeof clear === 'string' ? clear : JSON.stringify(clear, null, 2) }] } };
   }
 
+  // The member's view of session search: open the sealed index (`_search.json`)
+  // with this seat and turn it into name↔id lookups. Session search is the single
+  // owner of the member-visible human layer — titles and the link graph — so a
+  // reader navigates THROUGH it (the host holds only opaque ids + ciphertext).
+  // Returns an empty view when there is no index yet or this device holds no seat.
+  async function loadIndex() {
+    const sealed = await relay.storageGet(ref.owner, `${ref.id}/_search.json`);
+    if (!sealed || !sealed.ciphertext) return navIndex({});
+    await loadKeys();
+    if (!keys.ready) return navIndex({});
+    const r = await keys.open(sealed);
+    if (!r.ok) return navIndex({});
+    let docs = {};
+    try { docs = JSON.parse(r.text)?.docs || {}; } catch { docs = {}; }
+    return navIndex(docs);
+  }
+
   log(`[epistery-mcp] ${wallet.address} as a member of ${ref.kind} ${ref.id} at ${ref.origin} (own key; the host sees ciphertext)`);
-  return { ref, handle, loadKeys, call };
+  return { ref, handle, loadKeys, call, loadIndex };
 }
 
 /** Serve one session over stdio (newline-delimited JSON-RPC) as `wallet`. */

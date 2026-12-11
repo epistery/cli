@@ -894,37 +894,80 @@ async function performWiki(args) {
   const fs = await import('node:fs');
   const { connect } = await import('./member.mjs');
   const wallet = await CliWallet.load(domain);
-  const { handle } = await connect({ url, wallet });
+  const { handle, loadIndex } = await connect({ url, wallet });
 
   const rpc = (name, toolArgs) => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: toolArgs } });
-  let req;
+  // The payload a tool returned: the opened text (content[].text), parsed as JSON
+  // when it is JSON, else the raw result.
+  const payload = (res) => {
+    const content = res?.result?.content;
+    const text = Array.isArray(content) ? content.map((c) => c.text ?? '').join('\n') : null;
+    if (text != null) { try { return JSON.parse(text); } catch { return text; } }
+    return res?.result ?? res;
+  };
+  const show = (v) => console.log(typeof v === 'string' ? v : JSON.stringify(v, null, 2));
+  const DOC_ID = /^[0-9a-f]{32}$/;   // opaque id; 'Home' is the one reserved non-opaque id
+  const run = async (req) => {
+    const res = await handle(req);
+    if (res?.error) { console.error(`Error: ${res.error.message || JSON.stringify(res.error)}`); process.exit(1); }
+    return res;
+  };
+
   if (sub === 'list') {
-    req = rpc('list_docs', {});
-  } else if (sub === 'read') {
-    const [id] = rest;
-    if (!id) { console.error('Usage: epistery wiki read [-w domain] <session-url> <DocId>'); process.exit(1); }
-    req = rpc('read_doc', { id });
-  } else if (sub === 'write') {
-    const [id, title, file] = rest;
-    if (!id || !title || !file) {
-      console.error('Usage: epistery wiki write [-w domain] <session-url> <DocId> <title> <file>   (<file> "-" = stdin)');
-      process.exit(1);
-    }
-    const body = file === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(file, 'utf8');
-    req = rpc('write_doc', { id, title, body });
-  } else {
-    console.error(`Unknown wiki subcommand '${sub}'. ${usage}`);
-    process.exit(1);
+    // The host lists opaque ids + mtimes (it holds only ciphertext). Titles are the
+    // member's to see — open session search, the owner of the human layer, and name
+    // each doc. A doc with no title yet (e.g. never given a heading) lists as null.
+    const data = payload(await run(rpc('list_docs', {})));
+    const docs = Array.isArray(data) ? data : (data?.docs || []);
+    const { titleForId } = await loadIndex();
+    const rows = docs.map((d) => ({ title: titleForId(d._id) || (d._id === 'Home' ? 'Home' : null), id: d._id, _modified: d._modified }));
+    show({ docs: rows });
+    process.exit(0);
   }
 
-  const res = await handle(req);
-  if (res?.error) { console.error(`Error: ${res.error.message || JSON.stringify(res.error)}`); process.exit(1); }
-  const content = res?.result?.content;
-  const text = Array.isArray(content)
-    ? content.map((c) => c.text ?? '').join('\n')
-    : (res?.result != null ? JSON.stringify(res.result, null, 2) : JSON.stringify(res, null, 2));
-  console.log(text);
-  process.exit(0);
+  if (sub === 'read') {
+    let [id] = rest;
+    if (!id) { console.error('Usage: epistery wiki read [-w domain] <session-url> <WikiWord|DocId>'); process.exit(1); }
+    // A name is the member's to resolve: the host rejects a non-opaque id. Resolve a
+    // WikiWord/title → its opaque id through session search; the reserved 'Home' and
+    // an opaque id pass straight through.
+    if (!DOC_ID.test(id) && id !== 'Home') {
+      const resolved = (await loadIndex()).idForTitle(id);
+      if (!resolved) { console.error(`No doc titled "${id}" here — session search has no such title (try 'epistery wiki list').`); process.exit(1); }
+      id = resolved;
+    }
+    show(payload(await run(rpc('read_doc', { id }))));
+    process.exit(0);
+  }
+
+  if (sub === 'write') {
+    let [id, title, file] = rest;
+    if (!id || !title || !file) {
+      console.error('Usage: epistery wiki write [-w domain] <session-url> <WikiWord|DocId> <title> <file>   (<file> "-" = stdin)');
+      process.exit(1);
+    }
+    // Sealed wikis store at an OPAQUE id (or the reserved 'Home'); the host rejects a
+    // WikiWord id with "invalid doc id". So a WikiWord is addressed through session search:
+    // resolve it to its opaque id if that doc exists (edit), else mint a fresh opaque id
+    // (create). ID is the pointer; the WikiWord/title rides the sealed index. An opaque id
+    // or 'Home' passes straight through — the caller never has to mint by hand.
+    if (!DOC_ID.test(id) && id !== 'Home') {
+      const existing = (await loadIndex()).idForTitle(id);
+      if (existing) { console.error(`(editing "${id}" -> ${existing})`); id = existing; }
+      else {
+        const { newId } = await import('@epistery/client-lib/records');
+        const minted = newId(16);
+        console.error(`(new doc "${id}" -> minted opaque id ${minted})`);
+        id = minted;
+      }
+    }
+    const body = file === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(file, 'utf8');
+    show(payload(await run(rpc('write_doc', { id, title, body }))));
+    process.exit(0);
+  }
+
+  console.error(`Unknown wiki subcommand '${sub}'. ${usage}`);
+  process.exit(1);
 }
 
 /**
